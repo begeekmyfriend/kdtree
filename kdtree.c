@@ -7,6 +7,9 @@
 #include <string.h>
 #include <float.h>
 #include <math.h>
+#if defined(__AVX2__) || defined(__SSE2__)
+#include <immintrin.h>
+#endif
 
 #include "kdtree.h"
 
@@ -27,13 +30,99 @@ static inline double square(double d)
         return d * d;
 }
 
-static inline double distance(double *c1, double *c2, int dim)
+static inline double distance(const double *c1, const double *c2, int dim)
 {
-        double distance = 0;
-        while (dim-- > 0) {
-                distance += square(*c1++ - *c2++);
+        int i = 0;
+        double sum = 0.0;
+#if defined(__AVX2__)
+        if (dim >= 4) {
+                __m256d acc = _mm256_setzero_pd();
+                if (dim >= 16) {
+                        __m256d acc0 = _mm256_setzero_pd();
+                        __m256d acc1 = _mm256_setzero_pd();
+                        __m256d acc2 = _mm256_setzero_pd();
+                        __m256d acc3 = _mm256_setzero_pd();
+                        for (; i + 16 <= dim; i += 16) {
+                                __m256d d0 = _mm256_sub_pd(_mm256_loadu_pd(c1 + i), _mm256_loadu_pd(c2 + i));
+                                __m256d d1 = _mm256_sub_pd(_mm256_loadu_pd(c1 + i + 4), _mm256_loadu_pd(c2 + i + 4));
+                                __m256d d2 = _mm256_sub_pd(_mm256_loadu_pd(c1 + i + 8), _mm256_loadu_pd(c2 + i + 8));
+                                __m256d d3 = _mm256_sub_pd(_mm256_loadu_pd(c1 + i + 12), _mm256_loadu_pd(c2 + i + 12));
+#if defined(__FMA__)
+                                acc0 = _mm256_fmadd_pd(d0, d0, acc0);
+                                acc1 = _mm256_fmadd_pd(d1, d1, acc1);
+                                acc2 = _mm256_fmadd_pd(d2, d2, acc2);
+                                acc3 = _mm256_fmadd_pd(d3, d3, acc3);
+#else
+                                acc0 = _mm256_add_pd(acc0, _mm256_mul_pd(d0, d0));
+                                acc1 = _mm256_add_pd(acc1, _mm256_mul_pd(d1, d1));
+                                acc2 = _mm256_add_pd(acc2, _mm256_mul_pd(d2, d2));
+                                acc3 = _mm256_add_pd(acc3, _mm256_mul_pd(d3, d3));
+#endif
+                        }
+                        acc = _mm256_add_pd(_mm256_add_pd(acc0, acc1), _mm256_add_pd(acc2, acc3));
+                }
+                for (; i + 4 <= dim; i += 4) {
+                        __m256d d0 = _mm256_sub_pd(_mm256_loadu_pd(c1 + i), _mm256_loadu_pd(c2 + i));
+#if defined(__FMA__)
+                        acc = _mm256_fmadd_pd(d0, d0, acc);
+#else
+                        acc = _mm256_add_pd(acc, _mm256_mul_pd(d0, d0));
+#endif
+                }
+                __m128d lo = _mm256_castpd256_pd128(acc);
+                __m128d hi = _mm256_extractf128_pd(acc, 1);
+                __m128d pair = _mm_add_pd(lo, hi);
+                __m128d total = _mm_add_sd(pair, _mm_unpackhi_pd(pair, pair));
+                sum = _mm_cvtsd_f64(total);
         }
-        return distance;
+#elif defined(__SSE2__)
+        if (dim >= 2) {
+                __m128d acc = _mm_setzero_pd();
+                if (dim >= 8) {
+                        __m128d acc0 = _mm_setzero_pd();
+                        __m128d acc1 = _mm_setzero_pd();
+                        __m128d acc2 = _mm_setzero_pd();
+                        __m128d acc3 = _mm_setzero_pd();
+                        for (; i + 8 <= dim; i += 8) {
+                                __m128d d0 = _mm_sub_pd(_mm_loadu_pd(c1 + i), _mm_loadu_pd(c2 + i));
+                                __m128d d1 = _mm_sub_pd(_mm_loadu_pd(c1 + i + 2), _mm_loadu_pd(c2 + i + 2));
+                                __m128d d2 = _mm_sub_pd(_mm_loadu_pd(c1 + i + 4), _mm_loadu_pd(c2 + i + 4));
+                                __m128d d3 = _mm_sub_pd(_mm_loadu_pd(c1 + i + 6), _mm_loadu_pd(c2 + i + 6));
+                                acc0 = _mm_add_pd(acc0, _mm_mul_pd(d0, d0));
+                                acc1 = _mm_add_pd(acc1, _mm_mul_pd(d1, d1));
+                                acc2 = _mm_add_pd(acc2, _mm_mul_pd(d2, d2));
+                                acc3 = _mm_add_pd(acc3, _mm_mul_pd(d3, d3));
+                        }
+                        acc = _mm_add_pd(_mm_add_pd(acc0, acc1), _mm_add_pd(acc2, acc3));
+                }
+                for (; i + 2 <= dim; i += 2) {
+                        __m128d d0 = _mm_sub_pd(_mm_loadu_pd(c1 + i), _mm_loadu_pd(c2 + i));
+                        acc = _mm_add_pd(acc, _mm_mul_pd(d0, d0));
+                }
+                __m128d total = _mm_add_sd(acc, _mm_unpackhi_pd(acc, acc));
+                sum = _mm_cvtsd_f64(total);
+        }
+#else
+        if (dim >= 4) {
+                double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                for (; i + 4 <= dim; i += 4) {
+                        double d0 = c1[i] - c2[i];
+                        double d1 = c1[i + 1] - c2[i + 1];
+                        double d2 = c1[i + 2] - c2[i + 2];
+                        double d3 = c1[i + 3] - c2[i + 3];
+                        s0 += d0 * d0;
+                        s1 += d1 * d1;
+                        s2 += d2 * d2;
+                        s3 += d3 * d3;
+                }
+                sum = (s0 + s1) + (s2 + s3);
+        }
+#endif
+        for (; i < dim; i++) {
+                double d = c1[i] - c2[i];
+                sum += d * d;
+        }
+        return sum;
 }
 
 static inline double knn_max(struct kdtree *tree)
@@ -314,7 +403,7 @@ static void knn_pickup(struct kdtree *tree, struct kdnode *node, double *target,
 
 static void kdtree_search_recursive(struct kdtree *tree, struct kdnode *node, double *target, int k, int *pickup)
 {
-        if (node == NULL || kdnode_passed(tree, node)) {
+        if (node == NULL) {
                 return;
         }
 
@@ -338,7 +427,6 @@ static void kdtree_search_recursive(struct kdtree *tree, struct kdnode *node, do
 
         /* back track and pick up  */
         if (*pickup) {
-                tree->coord_passed[node->coord_index] = 1;
                 knn_pickup(tree, node, target, k);
         }
 }
@@ -348,7 +436,6 @@ void kdtree_knn_search(struct kdtree *tree, double *target, int k)
         if (k > 0) {
                 int pickup = 0;
                 knn_list_clear(tree);
-                coord_passed_reset(tree);
                 kdtree_search_recursive(tree, tree->root, target, k, &pickup);
         }
 }
